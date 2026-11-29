@@ -1,53 +1,106 @@
-// Keyboard and pointer input. Held keys give a steering direction; one-shot presses (start or
-// restart, pause) are queued as bit flags and taken once by the loop, so a press between two
-// frames is never lost and never counted twice.
+// Mouse and keyboard input coordinator with coordinate transformations
+import { Vec2 } from './vec2.js';
 
-export const ACTION_CONFIRM = 1;
-export const ACTION_PAUSE = 2;
+export class Input {
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @param {import('./camera.js').Camera} camera
+   */
+  constructor(canvas, camera) {
+    this.canvas = canvas;
+    this.camera = camera;
 
-const LEFT = new Set(['ArrowLeft', 'KeyA']);
-const RIGHT = new Set(['ArrowRight', 'KeyD']);
-const CONFIRM = new Set(['Space', 'Enter']);
-const PAUSE = new Set(['KeyP', 'Escape']);
+    this.mouseScreen = new Vec2();
+    this.mouseWorld = new Vec2();
+    this.isPointerDown = false;
+    this.pointerButton = 0; // 0 = left, 2 = right
 
-export function createInput(target) {
-  let left = false;
-  let right = false;
-  let actions = 0;
+    this.keysDown = new Set();
+    this.listeners = {
+      pointerDown: [],
+      pointerMove: [],
+      pointerUp: [],
+      keyDown: [],
+      keyUp: [],
+      wheel: [],
+    };
 
-  window.addEventListener('keydown', (event) => {
-    if (LEFT.has(event.code)) left = true;
-    else if (RIGHT.has(event.code)) right = true;
-    else if (CONFIRM.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_CONFIRM;
-    } else if (PAUSE.has(event.code)) {
-      if (!event.repeat) actions |= ACTION_PAUSE;
-    } else return;
-    event.preventDefault();
-  });
-  window.addEventListener('keyup', (event) => {
-    if (LEFT.has(event.code)) left = false;
-    else if (RIGHT.has(event.code)) right = false;
-  });
-  // A key released while the tab is hidden never sends keyup: let go of everything on blur.
-  window.addEventListener('blur', () => {
-    left = false;
-    right = false;
-  });
-  target.addEventListener('pointerdown', () => {
-    actions |= ACTION_CONFIRM;
-  });
+    this.setupListeners();
+  }
 
-  return {
-    /** -1 for left, 1 for right, 0 for neither or both. */
-    direction() {
-      return (right ? 1 : 0) - (left ? 1 : 0);
-    },
-    /** The one-shot presses since the last call, as ACTION_* flags. */
-    takeActions() {
-      const taken = actions;
-      actions = 0;
-      return taken;
-    },
-  };
+  on(event, cb) {
+    if (this.listeners[event]) {
+      this.listeners[event].push(cb);
+    }
+  }
+
+  emit(event, data) {
+    const cbs = this.listeners[event];
+    if (cbs) {
+      for (let i = 0; i < cbs.length; i += 1) {
+        cbs[i](data);
+      }
+    }
+  }
+
+  updateMouseCoords(clientX, clientY) {
+    const rect = this.canvas.getBoundingClientRect();
+    const scaleX = this.canvas.width / rect.width;
+    const scaleY = this.canvas.height / rect.height;
+
+    this.mouseScreen.set((clientX - rect.left) * scaleX, (clientY - rect.top) * scaleY);
+    const worldPt = this.camera.screenToWorld(this.mouseScreen.x, this.mouseScreen.y);
+    this.mouseWorld.copy(worldPt);
+  }
+
+  setupListeners() {
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.updateMouseCoords(e.clientX, e.clientY);
+      this.isPointerDown = true;
+      this.pointerButton = e.button;
+      this.emit('pointerDown', {
+        screen: this.mouseScreen.clone(),
+        world: this.mouseWorld.clone(),
+        button: e.button,
+      });
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      this.updateMouseCoords(e.clientX, e.clientY);
+      this.emit('pointerMove', {
+        screen: this.mouseScreen.clone(),
+        world: this.mouseWorld.clone(),
+      });
+    });
+
+    window.addEventListener('pointerup', (e) => {
+      this.isPointerDown = false;
+      this.emit('pointerUp', {
+        screen: this.mouseScreen.clone(),
+        world: this.mouseWorld.clone(),
+        button: e.button,
+      });
+    });
+
+    this.canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.emit('wheel', { deltaY: e.deltaY });
+    }, { passive: false });
+
+    window.addEventListener('keydown', (e) => {
+      this.keysDown.add(e.key.toUpperCase());
+      this.emit('keyDown', { key: e.key, code: e.code });
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keysDown.delete(e.key.toUpperCase());
+      this.emit('keyUp', { key: e.key, code: e.code });
+    });
+  }
+
+  isKeyHeld(key) {
+    return this.keysDown.has(key.toUpperCase());
+  }
 }
